@@ -7,7 +7,8 @@
 - **LRU:** A hash map plus doubly linked list gives O(1) exact hits.
 - **Priority heap:** Binary heap gives fast SLA scheduling without sorting every request.
 - **Consistent ring:** Virtual nodes minimize remapping when workers join or leave.
-- **Trie:** Prefix traversal enables exact and longest-prefix tool/route matching.
+- **Trie:** Prefix traversal enables exact lookup, longest-prefix matching, and
+  deletion of tool/route keys.
 - **Semantic cache:** A vector-store protocol allows HNSW/ANN replacement behind stable calls.
 
 ## Complexity reference

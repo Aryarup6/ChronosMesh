@@ -30,3 +30,37 @@ def test_trie_exact_and_longest_prefix() -> None:
         "tool/search",
         "search-handler",
     )
+
+
+def test_trie_delete_preserves_prefixes_and_siblings() -> None:
+    trie = RadixTrie()
+    trie.insert("tool", "tool-handler")
+    trie.insert("tool/search", "search-handler")
+    trie.insert("tool/suggest", "suggest-handler")
+
+    assert trie.delete("tool/search")
+    assert trie.search("tool/search") is None
+    assert trie.search("tool") == "tool-handler"
+    assert trie.search("tool/suggest") == "suggest-handler"
+    assert not trie.delete("tool/search")
+
+
+def test_trie_delete_prunes_only_unneeded_nodes() -> None:
+    trie = RadixTrie()
+    trie.insert("tool/search", "search-handler")
+    trie.insert("tool/suggest", "suggest-handler")
+
+    assert trie.delete("tool/search")
+    assert trie.search("tool/search") is None
+    assert trie.search("tool/suggest") == "suggest-handler"
+    assert trie.delete("tool/suggest")
+    assert trie.search("tool/suggest") is None
+    assert not trie.delete("tool/suggest")
+
+
+def test_trie_delete_handles_empty_key_and_none_value() -> None:
+    trie = RadixTrie()
+    trie.insert("", None)
+
+    assert trie.delete("")
+    assert not trie.delete("")

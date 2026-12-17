@@ -64,3 +64,25 @@ class RadixTrie:
             if node.terminal:
                 longest = (prefix, node.value)
         return longest
+
+    def delete(self, text: str) -> bool:
+        """Delete an exact key and prune unused nodes; O(L)."""
+        node = self._root
+        path: list[tuple[_TrieNode, str, _TrieNode]] = []
+        for character in text:
+            child = node.children.get(character)
+            if child is None:
+                return False
+            path.append((node, character, child))
+            node = child
+
+        if not node.terminal:
+            return False
+
+        node.terminal = False
+        node.value = None
+        for parent, character, child in reversed(path):
+            if child.terminal or child.children:
+                break
+            del parent.children[character]
+        return True
