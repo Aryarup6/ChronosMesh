@@ -17,8 +17,13 @@ def test_dashboard_and_static_page_are_served(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "Phase 1: Core DSA &amp; Routing Active" in response.text
+    assert "Phase 1: Complete" in response.text
     assert "Send Route Request" in response.text
+    assert "Phase 2: Multi-Tier AI &amp; Semantic Cache Active" in response.text
+    assert "Phase 2 Cascading &amp; Cost Savings Panel" in response.text
+    assert "MODEL LATENCY EST." in response.text
+    assert "Run Cascading Inference" in response.text
+    assert "Cache Hit Ratio" in response.text
 
     static_page = client.get("/static/index.html")
     assert static_page.status_code == 200
@@ -61,6 +66,105 @@ def test_route_returns_full_decision_and_latency(client: TestClient) -> None:
     assert isinstance(data["cache_locality_hit"], bool)
     assert data["latency_ms"] >= 0
     assert data["timestamp"].endswith("+00:00")
+
+
+def test_phase2_cascade_endpoint_reports_cache_and_cost_metrics(
+    client: TestClient,
+) -> None:
+    request = {
+        "prompt": "What is 2 + 2?",
+        "system_prefix": "You are a helpful assistant.",
+    }
+
+    first = client.post("/api/cascade", json=request)
+    second = client.post("/api/cascade", json=request)
+
+    assert first.status_code == 200
+    assert first.json()["cache"]["tier"] == "miss"
+    assert first.json()["selected_tier"] == "ml"
+    assert first.json()["estimated_model_latency_ms"] == 3.0
+    assert first.json()["estimated_cost_usd"] < first.json()[
+        "baseline_frontier_cost_usd"
+    ]
+    assert second.status_code == 200
+    assert second.json()["cache"]["tier"] == "exact"
+    assert second.json()["estimated_cost_usd"] == 0.0
+    assert second.json()["estimated_model_latency_ms"] == 0.0
+    assert second.json()["savings_usd"] > 0.0
+
+    phase2_state = client.get("/api/phase2/state")
+    assert phase2_state.status_code == 200
+    assert phase2_state.json()["status"] == "active"
+    assert phase2_state.json()["metrics"]["exact_hits"] == 1
+    assert phase2_state.json()["metrics"]["misses"] == 1
+    assert phase2_state.json()["metrics"]["savings_usd"] == (
+        first.json()["savings_usd"] + second.json()["savings_usd"]
+    )
+
+
+def test_infer_endpoint_honors_preferred_tier_and_returns_full_result(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/infer",
+        json={
+            "prompt": "What is 2 + 2?",
+            "system_prefix": "You are a helpful assistant.",
+            "preferred_tier": "dl",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["cache_tier"] == "miss"
+    assert data["selected_tier"] == "dl"
+    assert data["target_node"] in {"node-alpha", "node-beta", "node-gamma"}
+    assert 0.0 <= data["complexity_score"] <= 1.0
+    assert "Explicit preference starts at DL" in data["rationale"]
+    assert data["response_text"].startswith("DL response")
+    assert data["cost_usd"] > 0.0
+    assert data["savings_usd"] > 0.0
+    assert data["latency_ms"] >= 0.0
+    assert data["tier_path"] == ["DL Tier"]
+
+
+def test_cache_clear_resets_cache_stats_and_state_reports_phase2_totals(
+    client: TestClient,
+) -> None:
+    request = {
+        "prompt": "Extract the date from this note.",
+        "system_prefix": "You are a helpful assistant.",
+        "preferred_tier": "auto",
+    }
+    assert client.post("/api/infer", json=request).status_code == 200
+    assert client.post("/api/infer", json=request).json()["cache_tier"] == "exact"
+
+    before_clear = client.get("/api/state").json()
+    assert before_clear["cache_stats"]["exact_hits"] == 1
+    assert before_clear["cache_stats"]["misses"] == 1
+    assert before_clear["tier_distribution"]["ml"] == 1
+    assert before_clear["total_requests"] == 2
+    assert before_clear["total_cost_usd"] > 0.0
+    assert before_clear["total_savings_usd"] > 0.0
+
+    cleared = client.post("/api/cache/clear")
+    assert cleared.status_code == 200
+    assert cleared.json()["cleared"]
+    assert cleared.json()["cache_size"] == 0
+    assert cleared.json()["semantic_size"] == 0
+    assert cleared.json()["cache_stats"] == {
+        "exact_hits": 0,
+        "semantic_hits": 0,
+        "misses": 0,
+        "hit_ratio": 0.0,
+    }
+
+    after_clear = client.get("/api/state").json()
+    assert after_clear["cache_stats"]["hit_ratio"] == 0.0
+    assert after_clear["tier_distribution"] == before_clear["tier_distribution"]
+    assert after_clear["total_cost_usd"] == before_clear["total_cost_usd"]
+    assert after_clear["total_savings_usd"] == before_clear["total_savings_usd"]
+    assert client.post("/api/infer", json=request).json()["cache_tier"] == "miss"
 
 
 def test_node_add_and_remove_update_ring_snapshot(client: TestClient) -> None:

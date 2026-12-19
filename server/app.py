@@ -1,8 +1,8 @@
-"""Lightweight live API for inspecting ChronosMesh Phase 1.
+"""Live API for inspecting ChronosMesh Phase 1 routing and Phase 2 inference.
 
 Problem:
-  Make the core routing and data structures observable through a small local
-  server while later phases are being built.
+  Make routing, tier selection, semantic caching, and inference costs
+  observable through a small local server.
 Complexity:
   Route requests delegate to PrefixRouter; node/prefix mutations use the
   underlying ring/trie complexities. State snapshots cost O(P + N + A + D)
@@ -32,9 +32,18 @@ from fastapi.staticfiles import StaticFiles
 
 from core.dsa.consistent_hash_ring import ConsistentHashRing
 from core.dsa.trie import RadixTrie
-from core.registry.protocols import PluginMetadata
+from core.dsa.two_tier_cache import TwoTierCache
 from core.registry.registry import PluginRegistry
+from core.router.cascading_engine import CascadingEngine, CascadingError
 from core.router.prefix_router import PrefixRouter, RoutingError, RoutingDecision
+from intelligence.adapters import (
+    ClassicalMLAdapter,
+    EmbeddingAdapter,
+    GenAIAdapter,
+    LocalDLAdapter,
+    TieredModelAdapter,
+)
+from intelligence.ml_tier.complexity_router import ComplexityRouter
 
 AdapterTier = Literal["ml", "dl", "genai"]
 PreferredTier = Literal["auto", "ml", "dl", "genai"]
@@ -66,25 +75,20 @@ class PrefixDeleteRequest(BaseModel):
     prefix: str = Field(min_length=1)
 
 
+class InferRequest(BaseModel):
+    prompt: str = Field(min_length=1)
+    system_prefix: str = "You are a helpful assistant."
+    preferred_tier: PreferredTier = "auto"
+
+
 @dataclass(frozen=True, slots=True)
 class Worker:
     node_id: str
     weight: int
 
 
-@dataclass(slots=True)
-class MockModelAdapter:
-    """Local adapter placeholder with the same contract as production plugins."""
-
-    metadata: PluginMetadata
-    tier: AdapterTier
-
-    async def predict(self, payload: Any) -> dict[str, Any]:
-        return {"tier": self.tier, "payload": payload}
-
-
 class Phase1Runtime:
-    """Own the in-memory Phase 1 structures used by the API."""
+    """Own the in-memory routing and inference structures used by the API."""
 
     def __init__(self) -> None:
         self.trie = RadixTrie()
@@ -92,17 +96,28 @@ class Phase1Runtime:
         self.registry = PluginRegistry()
         self.router = PrefixRouter(self.ring, self.registry, trie=self.trie)
         self.workers: dict[str, Worker] = {}
-        self.adapters: dict[str, MockModelAdapter] = {}
+        self.adapters: dict[str, TieredModelAdapter] = {}
         self.prefixes: dict[str, AdapterTier] = {}
         self.last_routing_decisions: deque[dict[str, Any]] = deque(maxlen=20)
-
-        for tier in ("ml", "dl", "genai"):
-            adapter = MockModelAdapter(
-                metadata=PluginMetadata(name=f"mock-{tier}", version="mock", kind=tier),
-                tier=tier,
-            )
+        self.last_cascade_decisions: deque[dict[str, Any]] = deque(maxlen=20)
+        self.adapters = {
+            "ml": ClassicalMLAdapter(),
+            "dl": LocalDLAdapter(),
+            "genai": GenAIAdapter(),
+        }
+        for tier, adapter in self.adapters.items():
             self.registry.register("model", tier, adapter)
-            self.adapters[tier] = adapter
+        dl_adapter = self.adapters["dl"]
+        if not isinstance(dl_adapter, EmbeddingAdapter):
+            raise TypeError("The registered DL adapter must implement embed()")
+        self.cache = TwoTierCache(max_size=256, semantic_capacity=256)
+        self.cascading_engine = CascadingEngine(
+            cache=self.cache,
+            complexity_router=ComplexityRouter(),
+            prefix_router=self.router,
+            registry=self.registry,
+            embedder=dl_adapter.embed,
+        )
         for node_id in ("node-alpha", "node-beta", "node-gamma"):
             self.add_worker(node_id, weight=1)
         for prefix, tier in DEFAULT_PREFIXES.items():
@@ -162,7 +177,7 @@ class Phase1Runtime:
 
 def create_app() -> FastAPI:
     """Create an isolated app/runtime, useful for local runs and API tests."""
-    app = FastAPI(title="ChronosMesh Phase 1 Test Server", version="0.1.0")
+    app = FastAPI(title="ChronosMesh Live Lab", version="0.2.0")
     runtime = Phase1Runtime()
     app.state.runtime = runtime
     static_dir = Path(__file__).parent / "static"
@@ -212,6 +227,86 @@ def create_app() -> FastAPI:
         runtime.last_routing_decisions.append(result)
         return result
 
+    @app.post("/api/cascade", include_in_schema=False)
+    @app.post("/api/infer")
+    async def infer(request: InferRequest) -> dict[str, Any]:
+        try:
+            result = await runtime.cascading_engine.execute(
+                request.prompt,
+                system_prefix=request.system_prefix,
+                preferred_tier=request.preferred_tier,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except CascadingError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        prediction = result.complexity_prediction
+        selected_tier = result.selected_tier
+        if prediction is None or selected_tier is None:
+            raise RuntimeError("Successful cascading result is missing routing metadata")
+
+        tier_path = (
+            [f"Cache Hit ({result.cache_lookup.tier.title()})"]
+            if result.cache_lookup.hit
+            else [f"{tier.upper()} Tier" for tier in result.attempted_tiers]
+        )
+        payload = {
+            "cache_tier": result.cache_lookup.tier,
+            "selected_tier": selected_tier,
+            "target_node": result.target_node,
+            "complexity_score": prediction.complexity_score,
+            "rationale": result.rationale,
+            "response_text": str(result.output),
+            "cost_usd": result.estimated_cost_usd,
+            "savings_usd": result.savings_usd,
+            "latency_ms": result.latency_ms,
+            "tier_path": tier_path,
+            "output": result.output,
+            "cache": {
+                "hit": result.cache_lookup.hit,
+                "tier": result.cache_lookup.tier,
+                "similarity": result.cache_lookup.similarity,
+                "lookup_ms": result.cache_lookup.lookup_ms,
+            },
+            "complexity_prediction": asdict(prediction),
+            "routing_decision": (
+                asdict(result.routing_decision)
+                if result.routing_decision is not None
+                else None
+            ),
+            "estimated_cost_usd": result.estimated_cost_usd,
+            "baseline_frontier_cost_usd": result.baseline_frontier_cost_usd,
+            "estimated_model_latency_ms": result.estimated_model_latency_ms,
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        }
+        runtime.last_cascade_decisions.append(payload)
+        return payload
+
+    @app.post("/api/cache/clear")
+    def clear_cache() -> dict[str, Any]:
+        runtime.cache.clear()
+        return {
+            "cleared": True,
+            "cache_size": len(runtime.cache.exact),
+            "semantic_size": runtime.cache.semantic_size,
+            "cache_stats": {
+                "exact_hits": runtime.cache.exact_hits,
+                "semantic_hits": runtime.cache.semantic_hits,
+                "misses": runtime.cache.misses,
+                "hit_ratio": runtime.cache.hit_ratio,
+            },
+        }
+
+    @app.get("/api/phase2/state")
+    def phase2_state() -> dict[str, Any]:
+        return {
+            "phase": "Phase 2: AI Tiers",
+            "status": "active",
+            "metrics": runtime.cascading_engine.metrics_snapshot(),
+            "last_decisions": list(runtime.last_cascade_decisions),
+        }
+
     @app.post("/api/nodes/add")
     def add_node(request: NodeAddRequest) -> dict[str, Any]:
         try:
@@ -260,6 +355,13 @@ def create_app() -> FastAPI:
 
     @app.get("/api/state")
     def state() -> dict[str, Any]:
+        cache_stats = {
+            "exact_hits": runtime.cache.exact_hits,
+            "semantic_hits": runtime.cache.semantic_hits,
+            "misses": runtime.cache.misses,
+            "hit_ratio": runtime.cache.hit_ratio,
+        }
+        cascade_metrics = runtime.cascading_engine.metrics_snapshot()
         return {
             "active_phase": "Phase 1",
             "trie_prefixes": runtime.prefix_snapshot(),
@@ -267,6 +369,11 @@ def create_app() -> FastAPI:
             "ring_assignments": runtime.ring_assignments(),
             "registered_adapters": runtime.adapter_snapshot(),
             "last_routing_decisions": list(runtime.last_routing_decisions),
+            "cache_stats": cache_stats,
+            "tier_distribution": cascade_metrics["tier_distribution"],
+            "total_requests": cascade_metrics["successful_requests"],
+            "total_cost_usd": runtime.cascading_engine.total_estimated_cost_usd,
+            "total_savings_usd": runtime.cascading_engine.total_savings_usd,
         }
 
     return app

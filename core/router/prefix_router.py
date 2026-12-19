@@ -25,7 +25,7 @@ ASCII:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Collection
 
 from core.dsa.consistent_hash_ring import ConsistentHashRing
 from core.dsa.trie import RadixTrie
@@ -85,9 +85,13 @@ class PrefixRouter:
         return deleted
 
     def route(
-        self, prompt: str, *, selected_tier: str | None = None
+        self,
+        prompt: str,
+        *,
+        selected_tier: str | None = None,
+        excluded_nodes: Collection[str] | None = None,
     ) -> RoutingDecision:
-        """Choose the longest-prefix route and first worker with an adapter."""
+        """Choose the first non-excluded worker with an adapter."""
         if not isinstance(prompt, str):
             raise ValueError("prompt must be a string")
         if selected_tier is not None and not selected_tier:
@@ -105,7 +109,10 @@ class PrefixRouter:
         if not candidates:
             raise RoutingError("No worker nodes are available")
 
+        excluded = set(excluded_nodes or ())
         for node_id in candidates:
+            if node_id in excluded:
+                continue
             if self._get_adapter(node_id, tier) is None:
                 continue
             previous_node = self._last_target_by_prefix.get(matched_prefix)
