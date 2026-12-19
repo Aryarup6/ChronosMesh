@@ -1,0 +1,55 @@
+name: Model Tech Radar
+
+on:
+  # Run weekly and on demand; the benchmark uses isolated local mock adapters.
+  schedule:
+    - cron: "25 9 * * 1"
+  workflow_dispatch:
+
+# The PR action needs write access only to the repository contents and PRs.
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt
+
+      # The CLI writes GITHUB_OUTPUT only when a new Pareto winner changes the
+      # ledger. Repeated weekly results and trade-offs do not open duplicate PRs.
+      - name: Run shadow benchmarks
+        id: tech-radar
+        run: python scripts/tech_radar.py --write-ledger
+
+      # Create or update a PR only for new Pareto-dominant ledger entries.
+      # The PR contains the BENCHMARKS.md diff and the measured verdict summary.
+      - name: Open benchmark review pull request
+        if: steps.tech-radar.outputs.has_updates == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: tech-radar/pareto-upgrades
+          delete-branch: true
+          add-paths: BENCHMARKS.md
+          commit-message: "chore(tech-radar): record Pareto-dominant model candidate"
+          title: "chore(tech-radar): review Pareto-dominant model candidate"
+          body: |
+            ## Tech Radar benchmark result
+
+            ${{ steps.tech-radar.outputs.verdict_summary }}
+
+            Review the `BENCHMARKS.md` diff before accepting this candidate as an upgrade. Shadow evaluation does not change production routing.

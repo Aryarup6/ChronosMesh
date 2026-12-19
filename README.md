@@ -70,6 +70,11 @@ to the next available tier.
 | [x] | `/metrics` Prometheus endpoint | Snapshot and exposition: O(W log W + A) | Publishes scrapeable latency, cache, tier, savings, error, and breaker metrics for production observability. |
 | [x] | Docker Compose stack | N/A (declarative deployment configuration) | Runs ChronosMesh with Prometheus and optional Grafana, supporting reliable local and deployment verification. |
 | [x] | GitHub Actions CI | O(test suite + Docker image build) | Runs tests and verifies the production image on pushes and pull requests to `main`, improving release confidence and adaptation velocity. |
+| [x] | `ParetoEvaluator` | O(M*K) time; O(M) result space | Compares cost, latency, and accuracy independently, distinguishing strict Pareto winners from trade-offs and dominated candidates. |
+| [x] | `ShadowRunner` | O(Q + R) orchestration, excluding adapter inference; O(1) aggregation space | Benchmarks champion and candidate on labeled prompts without changing live routing or cache state. |
+| [x] | `BENCHMARKS.md` | O(H) ledger scan/append for H recorded rows | Preserves the champion baseline and a deduplicated history of Pareto-dominant upgrades. |
+| [x] | Phase 4 live shadow panel | O(Q + R) orchestration, excluding adapter inference | Displays candidate-vs-champion cost, latency, and accuracy deltas with a Pareto verdict. |
+| [x] | `.github/workflows/tech-radar.yml` Tech Radar auto-PR | O(M*Q*I) across M candidates, Q prompts, and average inference work I | Runs weekly or manually and opens a review PR only when a new candidate Pareto-dominates the champion. |
 
 Here, `L` is prefix length, `P` is prompt length, `N` is the number of registered
 workers, `M` is the total number of virtual ring tokens, `K` is the number
@@ -116,6 +121,29 @@ attempts; a request can still succeed through fallback.
               [P95/P99 + TTFT dashboard]
 ```
 
+## Phase 4: Self-Evolution Engine (Complete)
+
+`ParetoEvaluator` compares each candidate with the champion across lower cost,
+lower latency, and higher accuracy without hiding trade-offs in a single
+weighted score. `ShadowRunner` executes both adapters against labeled prompts
+outside production routing and caching, then produces measured profiles,
+percentage deltas, and a verdict. The dashboard's Phase 4 panel lets you select
+a mock candidate and inspect the side-by-side comparison and Pareto badge.
+
+`BENCHMARKS.md` records the champion baseline and new Pareto winners. Run the
+local tech radar from the repository root; the optional flag appends new,
+previously unrecorded winners:
+
+```powershell
+python scripts/tech_radar.py
+python scripts/tech_radar.py --write-ledger
+```
+
+The `.github/workflows/tech-radar.yml` workflow runs weekly or via
+`workflow_dispatch`. When a candidate newly dominates the champion, it updates
+the benchmark ledger and opens a pull request with the diff and verdict
+summary; repeated runs and trade-offs do not create duplicate upgrade entries.
+
 ## Run
 
 ```powershell
@@ -125,7 +153,7 @@ python -m pytest -q
 python tests/benchmarks/dsa_benchmarks.py
 ```
 
-Start the live Phase 1/2/3 inspection API and open its interactive docs:
+Start the live Phase 1-4 inspection API and open its interactive docs:
 
 ```powershell
 uvicorn server.app:app --reload

@@ -167,6 +167,23 @@
     .breaker-detail { color: var(--muted); font: 9px var(--mono); }
     .observability-actions { display: flex; justify-content: flex-end; margin-bottom: 12px; }
     .metrics-link { display: inline-flex; align-items: center; text-decoration: none; }
+    .evolution-controls { display: flex; align-items: end; gap: 10px; margin-bottom: 14px; }
+    .evolution-controls .field { flex: 1; }
+    .evolution-controls select { min-height: 39px; }
+    .evolution-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .evolution-metric { display: grid; gap: 8px; padding: 13px; border: 1px solid var(--border-soft); border-radius: 9px; background: rgba(7,12,19,.45); }
+    .evolution-metric-title { color: #aab6c5; font-size: 11px; font-weight: 700; }
+    .evolution-value { display: flex; justify-content: space-between; gap: 9px; color: var(--muted); font-size: 10px; }
+    .evolution-value strong { color: #d7e1ed; font: 10px var(--mono); text-align: right; }
+    .delta-pill { justify-self: start; padding: 4px 7px; border: 1px solid; border-radius: 6px; font: 700 9px var(--mono); }
+    .delta-pill.good { border-color: #28624f; background: var(--green-dim); color: var(--green); }
+    .delta-pill.bad { border-color: #74434b; background: var(--red-dim); color: var(--red); }
+    .delta-pill.neutral { border-color: #34465c; background: #172231; color: #aab6c5; }
+    .evolution-verdict { margin-top: 13px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; font: 800 12px var(--mono); text-align: center; }
+    .evolution-verdict.winner { border-color: #28624f; background: var(--green-dim); color: var(--green); }
+    .evolution-verdict.trade-off { border-color: #785d2e; background: #312719; color: var(--amber); }
+    .evolution-verdict.dominated { border-color: #74434b; background: var(--red-dim); color: var(--red); }
+    .evolution-note { min-height: 18px; margin: 11px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 
     .layout { display: grid; gap: 16px; }
     .top-grid { grid-template-columns: minmax(0, 1.15fr) minmax(340px, .85fr); margin-bottom: 16px; }
@@ -355,6 +372,7 @@
       .observability-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .breaker-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .cascade-grid { grid-template-columns: 1fr; }
+      .evolution-metrics { grid-template-columns: 1fr; }
       .tier-flow { gap: 5px; }
       .tier-step { padding: 6px 8px; font-size: 9px; }
       .cascade-costs { grid-template-columns: 1fr; }
@@ -363,6 +381,7 @@
       .metric-label { font-size: 9px; }
       .metric-note { font-size: 9px; }
       .field-grid { grid-template-columns: 1fr; }
+      .evolution-controls { align-items: stretch; flex-direction: column; }
       .panel-head { padding: 15px 14px 12px; }
       .panel-body { padding: 14px; }
       .worker-tools input { width: 120px; }
@@ -395,8 +414,8 @@
       <span class="phase-label">Build status</span>
       <span class="phase active">Phase 1: Complete</span>
       <span class="phase active">Phase 2: Complete</span>
-      <span class="phase active">Phase 3: Resilience &amp; Observability Active</span>
-      <span class="phase future"><span>04</span> Phase 4: Evolution</span>
+      <span class="phase active">Phase 3: Resilience &amp; Observability Complete</span>
+      <span class="phase active">Phase 4: Self-Evolution Active</span>
     </section>
 
     <section class="metrics" aria-label="Live runtime summary">
@@ -634,6 +653,47 @@
           <div class="breaker-matrix" id="breakerMatrix" aria-live="polite">
             <div class="empty-state">Loading adapter breaker states…</div>
           </div>
+        </div>
+      </section>
+
+      <section class="panel" style="margin-bottom:16px">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title"><span class="panel-index">07</span> Phase 4 Self-Evolution &amp; Shadow Mode Panel</h2>
+            <p class="panel-caption">Benchmark candidate models in isolation against the current champion; production routing remains untouched.</p>
+          </div>
+          <span class="panel-tag">GET /api/evolution/candidates · POST /api/evolution/benchmark</span>
+        </div>
+        <div class="panel-body">
+          <div class="evolution-controls">
+            <div class="field">
+              <label for="evolutionCandidate">Discovered candidate model</label>
+              <select id="evolutionCandidate" aria-label="Candidate model"></select>
+            </div>
+            <button class="button-primary" id="runEvolutionBenchmark" type="button">Run Shadow Benchmark</button>
+          </div>
+          <div class="evolution-metrics" aria-label="Champion and candidate metric comparison">
+            <div class="evolution-metric">
+              <div class="evolution-metric-title">Cost / 1k tokens</div>
+              <div class="evolution-value">Champion <strong id="championCost">—</strong></div>
+              <div class="evolution-value">Candidate <strong id="candidateCost">—</strong></div>
+              <span class="delta-pill neutral" id="evolutionCostDelta">Not benchmarked</span>
+            </div>
+            <div class="evolution-metric">
+              <div class="evolution-metric-title">Latency</div>
+              <div class="evolution-value">Champion <strong id="championLatency">—</strong></div>
+              <div class="evolution-value">Candidate <strong id="candidateLatency">—</strong></div>
+              <span class="delta-pill neutral" id="evolutionLatencyDelta">Not benchmarked</span>
+            </div>
+            <div class="evolution-metric">
+              <div class="evolution-metric-title">Accuracy</div>
+              <div class="evolution-value">Champion <strong id="championAccuracy">—</strong></div>
+              <div class="evolution-value">Candidate <strong id="candidateAccuracy">—</strong></div>
+              <span class="delta-pill neutral" id="evolutionAccuracyDelta">Not benchmarked</span>
+            </div>
+          </div>
+          <div class="evolution-verdict" id="evolutionVerdict" aria-live="polite">Pareto Verdict · Awaiting benchmark</div>
+          <p class="evolution-note" id="evolutionNote"></p>
         </div>
       </section>
 
@@ -980,6 +1040,68 @@
       }
     }
 
+    function renderEvolutionCandidates(data) {
+      const select = $("#evolutionCandidate");
+      select.replaceChildren();
+      for (const candidate of data.candidates) {
+        const option = document.createElement("option");
+        option.value = candidate.candidate_id;
+        option.textContent = `${candidate.name} · ${candidate.tier.toUpperCase()} · $${candidate.cost_per_1k_tokens}/1k`;
+        select.append(option);
+      }
+      if (!data.candidates.length) {
+        const option = document.createElement("option");
+        option.textContent = "No candidates available";
+        option.disabled = true;
+        select.append(option);
+        $("#runEvolutionBenchmark").disabled = true;
+      }
+    }
+
+    function setEvolutionDelta(selector, value, higherIsBetter) {
+      const element = $(selector);
+      const delta = value === null || value === undefined ? null : Number(value);
+      element.textContent = delta === null
+        ? "N/A"
+        : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}%`;
+      element.classList.remove("good", "bad", "neutral");
+      element.classList.add(
+        delta === null || delta === 0
+          ? "neutral"
+          : ((delta > 0) === higherIsBetter ? "good" : "bad"),
+      );
+    }
+
+    function renderEvolutionResult(result) {
+      const formatCost = (value) => `$${Number(value).toFixed(4)}`;
+      const formatLatency = (value) => `${Number(value).toFixed(2)} ms`;
+      const formatAccuracy = (value) => `${(Number(value) * 100).toFixed(1)}%`;
+      $("#championCost").textContent = formatCost(result.champion.cost_per_1k_tokens);
+      $("#candidateCost").textContent = formatCost(result.candidate.cost_per_1k_tokens);
+      $("#championLatency").textContent = formatLatency(result.champion.avg_latency_ms);
+      $("#candidateLatency").textContent = formatLatency(result.candidate.avg_latency_ms);
+      $("#championAccuracy").textContent = formatAccuracy(result.champion.accuracy_score);
+      $("#candidateAccuracy").textContent = formatAccuracy(result.candidate.accuracy_score);
+      setEvolutionDelta("#evolutionCostDelta", result.deltas.cost_pct, false);
+      setEvolutionDelta("#evolutionLatencyDelta", result.deltas.latency_pct, false);
+      setEvolutionDelta("#evolutionAccuracyDelta", result.deltas.accuracy_pct, true);
+
+      const verdict = $("#evolutionVerdict");
+      verdict.classList.remove("winner", "trade-off", "dominated");
+      if (result.verdict === "pareto_winner") {
+        verdict.textContent = "PARETO WINNER — Ready for Auto-PR";
+        verdict.classList.add("winner");
+      } else if (result.verdict === "trade_off") {
+        verdict.textContent = "TRADE-OFF";
+        verdict.classList.add("trade-off");
+      } else {
+        verdict.textContent = "DOMINATED — Keep Champion";
+        verdict.classList.add("dominated");
+      }
+      $("#evolutionNote").textContent =
+        `${result.rationale} Ledger: ${result.markdown_row}`;
+    }
+
     function renderCascade(result) {
       $("#cascadeResult").hidden = false;
       const cacheHit = result.cache_tier === "exact" || result.cache_tier === "semantic";
@@ -1128,6 +1250,29 @@
         button.disabled = false;
       }
     });
+
+    $("#runEvolutionBenchmark").addEventListener("click", async () => {
+      const button = $("#runEvolutionBenchmark");
+      button.disabled = true;
+      button.textContent = "Benchmarking…";
+      try {
+        const result = await api("/api/evolution/benchmark", {
+          method: "POST",
+          body: JSON.stringify({ candidate_id: $("#evolutionCandidate").value }),
+        });
+        renderEvolutionResult(result);
+        showToast(`Shadow benchmark complete · ${result.verdict.replace("_", " ")}`);
+      } catch (error) {
+        showToast(error.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = "Run Shadow Benchmark";
+      }
+    });
+
+    api("/api/evolution/candidates")
+      .then(renderEvolutionCandidates)
+      .catch((error) => showToast(`Could not load evolution candidates: ${error.message}`, true));
 
     $("#workerForm").addEventListener("submit", async (event) => {
       event.preventDefault();

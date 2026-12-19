@@ -18,6 +18,7 @@ ASCII:
 
 from __future__ import annotations
 
+import hashlib
 from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -45,6 +46,12 @@ from intelligence.adapters import (
     TieredModelAdapter,
 )
 from intelligence.ml_tier.complexity_router import ComplexityRouter
+from intelligence.evolution.evaluator import ModelCandidate, ParetoEvaluator
+from intelligence.evolution.shadow_runner import (
+    BenchmarkPrompt,
+    BenchmarksLedger,
+    ShadowRunner,
+)
 
 AdapterTier = Literal["ml", "dl", "genai"]
 PreferredTier = Literal["auto", "ml", "dl", "genai"]
@@ -85,6 +92,10 @@ class InferRequest(BaseModel):
 class ChaosToggleRequest(BaseModel):
     adapter_tier: AdapterTier
     fail: bool
+
+
+class EvolutionBenchmarkRequest(BaseModel):
+    candidate_id: str = Field(min_length=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +156,24 @@ class _FailureInjectingAdapter:
         return list(self._adapter.embed(text))
 
 
+class _EvolutionBenchmarkAdapter:
+    """Deterministic benchmark mock with O(W) isolated CPU work per prompt.
+
+    The adjustable work factor creates a locally measurable latency contrast
+    for the dashboard while keeping shadow runs independent of live routing.
+    """
+
+    def __init__(self, outputs: dict[str, str], work_factor: int) -> None:
+        self._outputs = outputs
+        self._work_factor = work_factor
+
+    async def infer(self, prompt: str, *, system_prefix: str = "") -> str:
+        digest = hashlib.sha256(f"{system_prefix}\n{prompt}".encode()).digest()
+        for _ in range(self._work_factor):
+            digest = hashlib.sha256(digest).digest()
+        return self._outputs.get(prompt, "")
+
+
 class Phase1Runtime:
     """Own the in-memory routing and inference structures used by the API."""
 
@@ -177,6 +206,60 @@ class Phase1Runtime:
             embedder=dl_adapter.embed,
             failure_threshold=1,
         )
+        self.pareto_evaluator = ParetoEvaluator()
+        self.shadow_runner = ShadowRunner(evaluator=self.pareto_evaluator)
+        self.evolution_champion = ModelCandidate(
+            name="GenAI Champion v1",
+            tier="genai",
+            cost_per_1k_tokens=0.02,
+            avg_latency_ms=250.0,
+            accuracy_score=1.0,
+        )
+        self.evolution_prompts = (
+            BenchmarkPrompt("What is 6 multiplied by 7?", "42"),
+            BenchmarkPrompt("What is the capital of France?", "Paris"),
+            BenchmarkPrompt(
+                "Return the exact text: orchestration-ready.",
+                "orchestration-ready",
+            ),
+        )
+        champion_outputs = {
+            benchmark.prompt: benchmark.expected_output
+            for benchmark in self.evolution_prompts
+        }
+        quantized_outputs = {
+            self.evolution_prompts[0].prompt: "42",
+            self.evolution_prompts[1].prompt: "Lyon",
+            self.evolution_prompts[2].prompt: "orchestration-ready",
+        }
+        self.evolution_champion_adapter = _EvolutionBenchmarkAdapter(
+            champion_outputs,
+            work_factor=20_000,
+        )
+        self.evolution_candidates: dict[
+            str, tuple[ModelCandidate, _EvolutionBenchmarkAdapter]
+        ] = {
+            "quantized-dl-v2": (
+                ModelCandidate(
+                    name="Quantized DL Candidate v2",
+                    tier="dl",
+                    cost_per_1k_tokens=0.004,
+                    avg_latency_ms=35.0,
+                    accuracy_score=0.85,
+                ),
+                _EvolutionBenchmarkAdapter(quantized_outputs, work_factor=20),
+            ),
+            "fast-genai-v2": (
+                ModelCandidate(
+                    name="Fast GenAI Candidate v2",
+                    tier="genai",
+                    cost_per_1k_tokens=0.009,
+                    avg_latency_ms=145.0,
+                    accuracy_score=1.0,
+                ),
+                _EvolutionBenchmarkAdapter(champion_outputs, work_factor=20),
+            ),
+        }
         for node_id in ("node-alpha", "node-beta", "node-gamma"):
             self.add_worker(node_id, weight=1)
         for prefix, tier in DEFAULT_PREFIXES.items():
@@ -421,6 +504,49 @@ def create_app() -> FastAPI:
             "adapter_tier": request.adapter_tier,
             "adapter_id": adapter.metadata.name,
             "failure_simulated": adapter.failure_simulated,
+        }
+
+    @app.get("/api/evolution/candidates")
+    def evolution_candidates() -> dict[str, Any]:
+        return {
+            "champion": asdict(runtime.evolution_champion),
+            "candidates": [
+                {
+                    "candidate_id": candidate_id,
+                    **asdict(candidate),
+                }
+                for candidate_id, (candidate, _) in sorted(
+                    runtime.evolution_candidates.items()
+                )
+            ],
+        }
+
+    @app.post("/api/evolution/benchmark")
+    async def evolution_benchmark(
+        request: EvolutionBenchmarkRequest,
+    ) -> dict[str, Any]:
+        selected = runtime.evolution_candidates.get(request.candidate_id)
+        if selected is None:
+            raise HTTPException(status_code=404, detail="Evolution candidate not found")
+        candidate, candidate_adapter = selected
+        result = await runtime.shadow_runner.run(
+            champion=runtime.evolution_champion,
+            champion_adapter=runtime.evolution_champion_adapter,
+            candidate=candidate,
+            candidate_adapter=candidate_adapter,
+            benchmark_prompts=runtime.evolution_prompts,
+        )
+        return {
+            "champion": asdict(result.champion),
+            "candidate": asdict(result.candidate),
+            "deltas": {
+                "cost_pct": result.cost_delta_pct,
+                "latency_pct": result.latency_delta_pct,
+                "accuracy_pct": result.accuracy_delta_pct,
+            },
+            "verdict": result.verdict.value,
+            "rationale": result.rationale,
+            "markdown_row": BenchmarksLedger.format_row(result),
         }
 
     @app.post("/api/nodes/add")

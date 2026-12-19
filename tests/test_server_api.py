@@ -20,7 +20,8 @@ def test_dashboard_and_static_page_are_served(client: TestClient) -> None:
     assert "Phase 1: Complete" in response.text
     assert "Send Route Request" in response.text
     assert "Phase 2: Complete" in response.text
-    assert "Phase 3: Resilience &amp; Observability Active" in response.text
+    assert "Phase 3: Resilience &amp; Observability Complete" in response.text
+    assert "Phase 4: Self-Evolution Active" in response.text
     assert "Phase 2 Cascading &amp; Cost Savings Panel" in response.text
     assert "P50 Latency" in response.text
     assert "P95 Latency" in response.text
@@ -31,6 +32,9 @@ def test_dashboard_and_static_page_are_served(client: TestClient) -> None:
     assert "MODEL LATENCY EST." in response.text
     assert "Run Cascading Inference" in response.text
     assert "Cache Hit Ratio" in response.text
+    assert "Phase 4 Self-Evolution &amp; Shadow Mode Panel" in response.text
+    assert "Run Shadow Benchmark" in response.text
+    assert "Pareto Verdict" in response.text
 
     static_page = client.get("/static/index.html")
     assert static_page.status_code == 200
@@ -286,6 +290,89 @@ def test_chaos_toggle_rejects_unknown_adapter_tier(client: TestClient) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_evolution_candidates_lists_champion_and_mock_replacements(
+    client: TestClient,
+) -> None:
+    response = client.get("/api/evolution/candidates")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["champion"]["tier"] == "genai"
+    assert data["champion"]["name"]
+    assert {
+        candidate["candidate_id"] for candidate in data["candidates"]
+    } == {"quantized-dl-v2", "fast-genai-v2"}
+    quantized = next(
+        candidate
+        for candidate in data["candidates"]
+        if candidate["candidate_id"] == "quantized-dl-v2"
+    )
+    assert quantized["tier"] == "dl"
+    assert quantized["cost_per_1k_tokens"] < data["champion"]["cost_per_1k_tokens"]
+
+
+def test_evolution_benchmark_returns_full_pareto_winner_comparison(
+    client: TestClient,
+) -> None:
+    before = client.get("/api/state").json()
+    response = client.post(
+        "/api/evolution/benchmark",
+        json={"candidate_id": "fast-genai-v2"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["verdict"] == "pareto_winner"
+    assert data["champion"]["name"]
+    assert data["candidate"]["name"] == "Fast GenAI Candidate v2"
+    assert data["candidate"]["accuracy_score"] == 1.0
+    assert data["candidate"]["avg_latency_ms"] < data["champion"]["avg_latency_ms"]
+    assert data["candidate"]["cost_per_1k_tokens"] < (
+        data["champion"]["cost_per_1k_tokens"]
+    )
+    assert data["deltas"]["cost_pct"] < 0.0
+    assert data["deltas"]["latency_pct"] < 0.0
+    assert data["deltas"]["accuracy_pct"] == 0.0
+    assert "pareto_winner" in data["markdown_row"]
+    after = client.get("/api/state").json()
+    for key in (
+        "cache_stats",
+        "tier_distribution",
+        "total_requests",
+        "total_cost_usd",
+        "total_savings_usd",
+        "last_routing_decisions",
+    ):
+        assert after[key] == before[key]
+
+
+def test_evolution_benchmark_identifies_quantized_candidate_trade_off(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/evolution/benchmark",
+        json={"candidate_id": "quantized-dl-v2"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["verdict"] == "trade_off"
+    assert data["candidate"]["tier"] == "dl"
+    assert data["candidate"]["accuracy_score"] == pytest.approx(2 / 3)
+    assert data["deltas"]["cost_pct"] < 0.0
+    assert data["deltas"]["latency_pct"] < 0.0
+    assert data["deltas"]["accuracy_pct"] < 0.0
+
+
+def test_evolution_benchmark_rejects_unknown_candidate(client: TestClient) -> None:
+    response = client.post(
+        "/api/evolution/benchmark",
+        json={"candidate_id": "missing-model"},
+    )
+
+    assert response.status_code == 404
 
 
 def test_node_add_and_remove_update_ring_snapshot(client: TestClient) -> None:
