@@ -54,16 +54,20 @@ class RadixTrie:
     def longest_prefix(self, text: str) -> tuple[str, Any] | None:
         """Find longest registered prefix; O(L)."""
         node = self._root
-        prefix = ""
-        longest: tuple[str, Any] | None = None
-        for character in text:
+        longest_length = 0
+        longest_value: Any = None
+        found = False
+        for length, character in enumerate(text, start=1):
             node = node.children.get(character)
             if node is None:
                 break
-            prefix += character
             if node.terminal:
-                longest = (prefix, node.value)
-        return longest
+                longest_length = length
+                longest_value = node.value
+                found = True
+        if not found:
+            return None
+        return text[:longest_length], longest_value
 
     def delete(self, text: str) -> bool:
         """Delete an exact key and prune unused nodes; O(L)."""

@@ -21,3 +21,18 @@ keep implementation choices aligned with ChronosMesh as the vendor-neutral
 - **Deliver one vertical slice at a time.** Add focused tests for behavior and
   edge cases, preserve existing contracts, and run the relevant test suite
   before considering the slice complete.
+
+## Live Visual Verification Rule
+
+Every completed phase must expose a live endpoint in `server/app.py` and a
+corresponding interactive panel/tab in `server/static/index.html` so the build
+can be visually verified in the browser before moving to the next phase:
+
+- **Phase 1:** RadixTrie prefix manager, ConsistentHashRing node add/remove,
+  and live routing simulator.
+- **Phase 2:** Multi-tier AI cascading view (ML -> DL -> GenAI), semantic cache
+  hit/miss counter, and live cost-savings estimator.
+- **Phase 3:** Embedded Prometheus/OpenTelemetry metrics snapshot (P95/P99
+  latency, TTFT, circuit-breaker status).
+- **Phase 4:** Shadow-mode comparison panel (champion vs. candidate model
+  benchmark diff & Pareto winner badge).

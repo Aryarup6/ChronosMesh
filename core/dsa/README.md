@@ -18,6 +18,11 @@
 | DAG validation | O(1)/E | O(V+E) | O(V+E) |
 | LRU | O(1) | O(1) | O(C) |
 | Heap | O(log n) | O(1) peek | O(n) |
-| Hash ring lookup | O(v log n) | O(log n) | O(n*v) |
+| Hash ring | O(K*(M+K)) add/remove | O(log M) node lookup | O(M) |
 | Trie | O(L) | O(L) | O(total characters) |
 | Brute-force vectors | O(d) | O(n*d) | O(n*d) |
+
+For the weighted hash ring, `M` is the total number of virtual tokens across
+all nodes and `K` is the number of tokens belonging to the node being added or
+removed. Node lookup preserves warm cache placement as workers scale; ordered
+fallback lookup trades up to O(M) scanning for replica diversity.
