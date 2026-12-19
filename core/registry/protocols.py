@@ -13,6 +13,15 @@ class PluginMetadata:
     kind: str
 
 
+@dataclass(frozen=True, slots=True)
+class TaskResponse:
+    """Normalized text result returned by provider-backed task adapters."""
+
+    output: str
+    model: str
+    provider: str
+
+
 @runtime_checkable
 class ModelAdapter(Protocol):
     """Contract for ML, DL, embedding, and GenAI implementations."""

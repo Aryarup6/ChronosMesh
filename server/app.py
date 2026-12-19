@@ -30,6 +30,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from dotenv import load_dotenv
 
 from core.dsa.consistent_hash_ring import ConsistentHashRing
 from core.dsa.trie import RadixTrie
@@ -52,6 +53,9 @@ from intelligence.evolution.shadow_runner import (
     BenchmarksLedger,
     ShadowRunner,
 )
+from intelligence.providers.openai_compat import OpenAICompatibleAdapter
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 AdapterTier = Literal["ml", "dl", "genai"]
 PreferredTier = Literal["auto", "ml", "dl", "genai"]
@@ -177,7 +181,7 @@ class _EvolutionBenchmarkAdapter:
 class Phase1Runtime:
     """Own the in-memory routing and inference structures used by the API."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, use_configured_genai: bool = True) -> None:
         self.trie = RadixTrie()
         self.ring = ConsistentHashRing()
         self.registry = PluginRegistry()
@@ -187,10 +191,23 @@ class Phase1Runtime:
         self.prefixes: dict[str, AdapterTier] = {}
         self.last_routing_decisions: deque[dict[str, Any]] = deque(maxlen=20)
         self.last_cascade_decisions: deque[dict[str, Any]] = deque(maxlen=20)
+        live_genai_adapter = (
+            OpenAICompatibleAdapter.from_environment()
+            if use_configured_genai
+            else None
+        )
+        genai_adapter = (
+            live_genai_adapter
+            if live_genai_adapter is not None
+            else GenAIAdapter()
+        )
+        self.active_provider = (
+            "groq-live" if live_genai_adapter is not None else "simulated"
+        )
         self.adapters = {
             "ml": _FailureInjectingAdapter(ClassicalMLAdapter()),
             "dl": _FailureInjectingAdapter(LocalDLAdapter()),
-            "genai": _FailureInjectingAdapter(GenAIAdapter()),
+            "genai": _FailureInjectingAdapter(genai_adapter),
         }
         for tier, adapter in self.adapters.items():
             self.registry.register("model", tier, adapter)
@@ -317,10 +334,10 @@ class Phase1Runtime:
         }
 
 
-def create_app() -> FastAPI:
+def create_app(*, use_configured_genai: bool = True) -> FastAPI:
     """Create an isolated app/runtime, useful for local runs and API tests."""
     app = FastAPI(title="ChronosMesh Live Lab", version="0.2.0")
-    runtime = Phase1Runtime()
+    runtime = Phase1Runtime(use_configured_genai=use_configured_genai)
     app.state.runtime = runtime
     static_dir = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
@@ -334,6 +351,7 @@ def create_app() -> FastAPI:
         return {
             "active_phase": "Phase 3",
             "phase_status": "active",
+            "active_provider": runtime.active_provider,
             "completed_phases": ["Phase 1", "Phase 2"],
             "status": "healthy",
             "registered_nodes": runtime.worker_snapshot(),

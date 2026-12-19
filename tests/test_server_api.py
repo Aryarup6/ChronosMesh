@@ -8,7 +8,7 @@ from server.app import create_app
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(create_app()) as test_client:
+    with TestClient(create_app(use_configured_genai=False)) as test_client:
         yield test_client
 
 
@@ -35,6 +35,7 @@ def test_dashboard_and_static_page_are_served(client: TestClient) -> None:
     assert "Phase 4 Self-Evolution &amp; Shadow Mode Panel" in response.text
     assert "Run Shadow Benchmark" in response.text
     assert "Pareto Verdict" in response.text
+    assert "id=\"providerBadge\"" in response.text
 
     static_page = client.get("/static/index.html")
     assert static_page.status_code == 200
@@ -47,6 +48,7 @@ def test_health_reports_phase_nodes_and_tiered_adapters(client: TestClient) -> N
     data = response.json()
     assert data["active_phase"] == "Phase 3"
     assert data["phase_status"] == "active"
+    assert data["active_provider"] == "simulated"
     assert data["completed_phases"] == ["Phase 1", "Phase 2"]
     assert data["status"] == "healthy"
     assert {node["node_id"] for node in data["registered_nodes"]} == {

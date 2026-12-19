@@ -38,6 +38,14 @@ async def test_genai_adapter_invokes_optional_async_backend() -> None:
 
 
 @pytest.mark.asyncio
+async def test_genai_adapter_uses_simulated_response_without_backend() -> None:
+    adapter = GenAIAdapter()
+
+    assert adapter.backend is None
+    assert await adapter.infer("Test prompt") == "GenAI simulated response: Test prompt"
+
+
+@pytest.mark.asyncio
 async def test_default_adapters_are_registered_by_tier() -> None:
     registry = PluginRegistry()
     adapters = register_default_adapters(registry)

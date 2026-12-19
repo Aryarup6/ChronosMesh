@@ -181,7 +181,18 @@ class LocalDLAdapter(_BaseTierAdapter):
 
 
 class GenAIAdapter(_BaseTierAdapter):
-    """Frontier-tier adapter with an optional pluggable sync/async backend."""
+    """Frontier-tier simulation or adapter for a pluggable backend callback.
+
+    The simulation is O(P) for P prompt characters and O(P) response space.
+    Real providers belong in replaceable implementations such as
+    ``OpenAICompatibleAdapter`` so cost and latency tuning never leaks into
+    shared routing logic.
+
+    ASCII:
+      [Prompt] -> [GenAIAdapter] -> [Callback backend]
+                       |
+                       +--> [Simulated response when callback is absent]
+    """
 
     def __init__(self, backend: BackendCallback | None = None) -> None:
         super().__init__(

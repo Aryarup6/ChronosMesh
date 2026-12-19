@@ -77,6 +77,8 @@
     }
     .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px rgba(103,232,181,.55); }
     .connection.offline .connection-dot { background: var(--red); box-shadow: 0 0 10px rgba(255,126,136,.5); }
+    .provider-badge { padding: 6px 9px; border: 1px solid #34465c; border-radius: 7px; background: #111a26; color: #aab6c5; font: 9px var(--mono); letter-spacing: .04em; white-space: nowrap; }
+    .provider-badge.live { border-color: #28624f; background: var(--green-dim); color: var(--green); }
     .refresh-button, .button-secondary, .icon-button {
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -405,6 +407,7 @@
         </div>
       </div>
       <div class="top-actions">
+        <span class="provider-badge" id="providerBadge" title="Active GenAI provider">GENAI · CONNECTING</span>
         <div class="connection" id="connection"><span class="connection-dot"></span><span id="connectionText">CONNECTING</span></div>
         <button class="refresh-button" id="refreshButton" type="button">↻ Refresh</button>
       </div>
@@ -1040,6 +1043,15 @@
       }
     }
 
+    function renderProvider(health) {
+      const badge = $("#providerBadge");
+      const provider = health.active_provider === "groq-live"
+        ? "GROQ LIVE"
+        : "SIMULATED";
+      badge.textContent = `GENAI · ${provider}`;
+      badge.classList.toggle("live", health.active_provider === "groq-live");
+    }
+
     function renderEvolutionCandidates(data) {
       const select = $("#evolutionCandidate");
       select.replaceChildren();
@@ -1146,12 +1158,14 @@
       if (refreshRunning) return;
       refreshRunning = true;
       try {
-        const [state, metrics] = await Promise.all([
+        const [state, metrics, health] = await Promise.all([
           api("/api/state"),
           api("/api/observability"),
+          api("/api/health"),
         ]);
         $("#connection").classList.remove("offline");
         $("#connectionText").textContent = "API CONNECTED";
+        renderProvider(health);
         renderWorkers(state);
         renderPrefixes(state.trie_prefixes);
         renderLog(state.last_routing_decisions);

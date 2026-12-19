@@ -1,5 +1,7 @@
 # ChronosMesh
 
+![ChronosMesh Architecture Flowchart](docs/assets/chronosmesh-architecture.svg)
+
 ChronosMesh is an open-source, plugin-based distributed AI orchestration
 engine built around replaceable adapters and explicit data structures.
 
@@ -145,6 +147,17 @@ the benchmark ledger and opens a pull request with the diff and verdict
 summary; repeated runs and trade-offs do not create duplicate upgrade entries.
 
 ## Run
+
+### Configure the GenAI API
+
+The repository-root `.env` file is loaded by the API at startup and passed to
+the ChronosMesh service by Docker Compose. Replace the `CHRONOS_API_KEY`
+placeholder with your real Groq key; keep `.env` local and do not commit it.
+While the placeholder is unchanged, the GenAI tier keeps using its simulated
+adapter. With a valid key, the registry selects `OpenAICompatibleAdapter`,
+which sends supported OpenAI-compatible chat-completion fields using
+`CHRONOS_API_BASE` and `CHRONOS_MODEL`; `/api/health` and the dashboard badge
+show the active provider. Restart the server after changing these values.
 
 ```powershell
 python -m pip install -e ".[test]"
