@@ -1,5 +1,9 @@
 # ChronosMesh
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-chronosmesh.onrender.com-2ea44f?style=for-the-badge)](https://chronosmesh.onrender.com)
+
+> Note: Hosted on Render's free tier—initial load may take ~50s if waking from sleep.
+
 ![ChronosMesh Architecture Flowchart](docs/assets/chronosmesh-architecture.svg)
 
 ChronosMesh is an open-source, plugin-based distributed AI orchestration
