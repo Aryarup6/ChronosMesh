@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # Use the requested supported Python baseline and cache server dependencies.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+
+      - name: Install dependencies and verification tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt
+          python -m pip install pytest pytest-asyncio ruff
+
+      # Do not impose default Ruff rules when the repository has no lint config.
+      - name: Lint when Ruff is configured
+        run: |
+          if [ -f ruff.toml ] || [ -f .ruff.toml ] || grep -q '^\[tool\.ruff' pyproject.toml; then
+            ruff check .
+          else
+            echo "No Ruff configuration found; skipping lint."
+          fi
+
+      - name: Run full test suite
+        run: python -m pytest -q
+
+      # Build only; this workflow never publishes an image.
+      - name: Build Docker image
+        run: docker build --tag chronosmesh:ci --file infra/docker/Dockerfile .

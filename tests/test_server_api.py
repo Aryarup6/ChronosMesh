@@ -19,8 +19,15 @@ def test_dashboard_and_static_page_are_served(client: TestClient) -> None:
     assert "text/html" in response.headers["content-type"]
     assert "Phase 1: Complete" in response.text
     assert "Send Route Request" in response.text
-    assert "Phase 2: Multi-Tier AI &amp; Semantic Cache Active" in response.text
+    assert "Phase 2: Complete" in response.text
+    assert "Phase 3: Resilience &amp; Observability Active" in response.text
     assert "Phase 2 Cascading &amp; Cost Savings Panel" in response.text
+    assert "P50 Latency" in response.text
+    assert "P95 Latency" in response.text
+    assert "P99 Latency" in response.text
+    assert "Error Rate" in response.text
+    assert "Circuit Breaker Matrix" in response.text
+    assert "Simulate Failure / Restore" in response.text
     assert "MODEL LATENCY EST." in response.text
     assert "Run Cascading Inference" in response.text
     assert "Cache Hit Ratio" in response.text
@@ -34,7 +41,9 @@ def test_health_reports_phase_nodes_and_tiered_adapters(client: TestClient) -> N
 
     assert response.status_code == 200
     data = response.json()
-    assert data["active_phase"] == "Phase 1"
+    assert data["active_phase"] == "Phase 3"
+    assert data["phase_status"] == "active"
+    assert data["completed_phases"] == ["Phase 1", "Phase 2"]
     assert data["status"] == "healthy"
     assert {node["node_id"] for node in data["registered_nodes"]} == {
         "node-alpha",
@@ -165,6 +174,118 @@ def test_cache_clear_resets_cache_stats_and_state_reports_phase2_totals(
     assert after_clear["total_cost_usd"] == before_clear["total_cost_usd"]
     assert after_clear["total_savings_usd"] == before_clear["total_savings_usd"]
     assert client.post("/api/infer", json=request).json()["cache_tier"] == "miss"
+
+
+def test_phase3_metrics_snapshot_and_prometheus_endpoint(client: TestClient) -> None:
+    response = client.post(
+        "/api/infer",
+        json={
+            "prompt": "What is 2 + 2?",
+            "system_prefix": "You are a helpful assistant.",
+        },
+    )
+    assert response.status_code == 200
+
+    metrics_response = client.get("/api/metrics")
+    assert metrics_response.status_code == 200
+    metrics = metrics_response.json()
+    assert metrics["requests_by_tier"]["ml"] == 1
+    assert metrics["cache_requests_by_tier"]["miss"] == 1
+    assert metrics["latency_sample_count"] == 1
+    assert metrics["p95_ms"] >= 0.0
+    assert metrics["ttft_p95_ms"] >= 0.0
+    assert {item["state"] for item in metrics["circuit_breakers"].values()} == {
+        "closed"
+    }
+
+    state = client.get("/api/state").json()
+    assert state["observability_metrics"]["requests_by_tier"]["ml"] == 1
+
+    prometheus = client.get("/metrics")
+    assert prometheus.status_code == 200
+    assert "text/plain" in prometheus.headers["content-type"]
+    assert "# TYPE chronos_requests_total counter" in prometheus.text
+    assert 'chronos_requests_total{tier="ml"} 1' in prometheus.text
+    assert "# TYPE chronos_latency_ms gauge" in prometheus.text
+    assert "chronos_savings_usd_total" in prometheus.text
+
+
+def test_observability_endpoint_reports_percentiles_error_rate_and_breakers(
+    client: TestClient,
+) -> None:
+    response = client.get("/api/observability")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["p50_ms"] == 0.0
+    assert data["p95_ms"] == 0.0
+    assert data["p99_ms"] == 0.0
+    assert data["error_rate"] == 0.0
+    assert data["error_rate_pct"] == 0.0
+    assert {
+        tier: breaker["state"]
+        for tier, breaker in data["adapters"].items()
+    } == {
+        "ml": "CLOSED",
+        "dl": "CLOSED",
+        "genai": "CLOSED",
+    }
+    assert all(
+        breaker["failure_count"] == 0
+        and breaker["cooldown_remaining_s"] == 0.0
+        for breaker in data["adapters"].values()
+    )
+
+
+def test_chaos_failure_opens_breaker_falls_back_and_can_be_restored(
+    client: TestClient,
+) -> None:
+    toggled = client.post(
+        "/api/chaos/toggle-failure",
+        json={"adapter_tier": "ml", "fail": True},
+    )
+
+    assert toggled.status_code == 200
+    assert toggled.json()["failure_simulated"]
+
+    inference = client.post(
+        "/api/infer",
+        json={
+            "prompt": "Unique outage verification request",
+            "system_prefix": "You are a helpful assistant.",
+            "preferred_tier": "ml",
+        },
+    )
+
+    assert inference.status_code == 200
+    assert inference.json()["selected_tier"] == "dl"
+    assert inference.json()["tier_path"] == ["ML Tier", "DL Tier"]
+
+    observability = client.get("/api/observability").json()
+    assert observability["adapters"]["ml"]["state"] == "OPEN"
+    assert observability["adapters"]["ml"]["failure_count"] == 1
+    assert observability["adapters"]["ml"]["cooldown_remaining_s"] > 0.0
+    assert observability["error_rate"] > 0.0
+    assert observability["adapter_attempt_count"] == 2
+
+    restored = client.post(
+        "/api/chaos/toggle-failure",
+        json={"adapter_tier": "ml", "fail": False},
+    )
+    assert restored.status_code == 200
+    assert not restored.json()["failure_simulated"]
+    assert client.get("/api/observability").json()["adapters"]["ml"][
+        "failure_simulated"
+    ] is False
+
+
+def test_chaos_toggle_rejects_unknown_adapter_tier(client: TestClient) -> None:
+    response = client.post(
+        "/api/chaos/toggle-failure",
+        json={"adapter_tier": "unknown", "fail": True},
+    )
+
+    assert response.status_code == 422
 
 
 def test_node_add_and_remove_update_ring_snapshot(client: TestClient) -> None:

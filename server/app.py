@@ -1,4 +1,4 @@
-"""Live API for inspecting ChronosMesh Phase 1 routing and Phase 2 inference.
+"""Live API for inspecting ChronosMesh routing, inference, and observability.
 
 Problem:
   Make routing, tier selection, semantic caching, and inference costs
@@ -27,12 +27,13 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.dsa.consistent_hash_ring import ConsistentHashRing
 from core.dsa.trie import RadixTrie
 from core.dsa.two_tier_cache import TwoTierCache
+from core.registry.protocols import PluginMetadata
 from core.registry.registry import PluginRegistry
 from core.router.cascading_engine import CascadingEngine, CascadingError
 from core.router.prefix_router import PrefixRouter, RoutingError, RoutingDecision
@@ -81,10 +82,67 @@ class InferRequest(BaseModel):
     preferred_tier: PreferredTier = "auto"
 
 
+class ChaosToggleRequest(BaseModel):
+    adapter_tier: AdapterTier
+    fail: bool
+
+
 @dataclass(frozen=True, slots=True)
 class Worker:
     node_id: str
     weight: int
+
+
+class _FailureInjectingAdapter:
+    """Keep the adapter contract while simulating health-check failures."""
+
+    def __init__(self, adapter: TieredModelAdapter) -> None:
+        self._adapter = adapter
+        self.failure_simulated = False
+
+    @property
+    def metadata(self) -> PluginMetadata:
+        return self._adapter.metadata
+
+    @property
+    def tier(self) -> AdapterTier:
+        return self._adapter.tier
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        return self._adapter.capabilities
+
+    @property
+    def inference_count(self) -> int:
+        return self._adapter.inference_count
+
+    @property
+    def estimated_latency_ms(self) -> float:
+        return self._adapter.estimated_latency_ms
+
+    async def infer(self, prompt: str, *, system_prefix: str = "") -> Any:
+        if self.failure_simulated:
+            raise RuntimeError(f"Simulated {self.tier} adapter failure")
+        return await self._adapter.infer(prompt, system_prefix=system_prefix)
+
+    def estimate_cost(self, prompt: str) -> float:
+        return self._adapter.estimate_cost(prompt)
+
+    async def health_check(self) -> bool:
+        return (
+            not self.failure_simulated
+            and await self._adapter.health_check()
+        )
+
+    async def predict(self, payload: Any) -> Any:
+        if self.failure_simulated:
+            raise RuntimeError(f"Simulated {self.tier} adapter failure")
+        return await self._adapter.predict(payload)
+
+    def embed(self, text: str) -> list[float]:
+        if not isinstance(self._adapter, EmbeddingAdapter):
+            raise TypeError(f"The {self.tier} adapter does not provide embeddings")
+        return list(self._adapter.embed(text))
 
 
 class Phase1Runtime:
@@ -96,14 +154,14 @@ class Phase1Runtime:
         self.registry = PluginRegistry()
         self.router = PrefixRouter(self.ring, self.registry, trie=self.trie)
         self.workers: dict[str, Worker] = {}
-        self.adapters: dict[str, TieredModelAdapter] = {}
+        self.adapters: dict[str, _FailureInjectingAdapter] = {}
         self.prefixes: dict[str, AdapterTier] = {}
         self.last_routing_decisions: deque[dict[str, Any]] = deque(maxlen=20)
         self.last_cascade_decisions: deque[dict[str, Any]] = deque(maxlen=20)
         self.adapters = {
-            "ml": ClassicalMLAdapter(),
-            "dl": LocalDLAdapter(),
-            "genai": GenAIAdapter(),
+            "ml": _FailureInjectingAdapter(ClassicalMLAdapter()),
+            "dl": _FailureInjectingAdapter(LocalDLAdapter()),
+            "genai": _FailureInjectingAdapter(GenAIAdapter()),
         }
         for tier, adapter in self.adapters.items():
             self.registry.register("model", tier, adapter)
@@ -117,6 +175,7 @@ class Phase1Runtime:
             prefix_router=self.router,
             registry=self.registry,
             embedder=dl_adapter.embed,
+            failure_threshold=1,
         )
         for node_id in ("node-alpha", "node-beta", "node-gamma"):
             self.add_worker(node_id, weight=1)
@@ -190,8 +249,9 @@ def create_app() -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {
-            "active_phase": "Phase 1",
-            "phase_status": "complete",
+            "active_phase": "Phase 3",
+            "phase_status": "active",
+            "completed_phases": ["Phase 1", "Phase 2"],
             "status": "healthy",
             "registered_nodes": runtime.worker_snapshot(),
             "adapters": runtime.adapter_snapshot(),
@@ -307,6 +367,62 @@ def create_app() -> FastAPI:
             "last_decisions": list(runtime.last_cascade_decisions),
         }
 
+    @app.get("/api/metrics")
+    def metrics_snapshot() -> dict[str, Any]:
+        return runtime.cascading_engine.metrics.snapshot()
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            runtime.cascading_engine.metrics.to_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.get("/api/observability")
+    def observability() -> dict[str, Any]:
+        metrics = runtime.cascading_engine.metrics.snapshot()
+        error_count = sum(metrics["error_counts"].values())
+        successful_adapter_calls = sum(
+            runtime.cascading_engine.tier_distribution.values()
+        )
+        attempts = successful_adapter_calls + error_count
+        error_rate = error_count / attempts if attempts else 0.0
+        adapters: dict[str, dict[str, Any]] = {}
+        for tier, adapter in runtime.adapters.items():
+            breaker = runtime.cascading_engine.circuit_breaker_for(
+                adapter.metadata.name
+            ).snapshot()
+            adapters[tier] = {
+                "adapter_id": adapter.metadata.name,
+                "state": str(breaker["state"]).upper(),
+                "failure_count": breaker["failure_count"],
+                "cooldown_remaining_s": float(breaker["retry_after_s"] or 0.0),
+                "failure_simulated": adapter.failure_simulated,
+            }
+        return {
+            "p50_ms": metrics["p50_ms"],
+            "p95_ms": metrics["p95_ms"],
+            "p99_ms": metrics["p99_ms"],
+            "ttft_p95_ms": metrics["ttft_p95_ms"],
+            "ttft_p99_ms": metrics["ttft_p99_ms"],
+            "error_rate": error_rate,
+            "error_rate_pct": error_rate * 100.0,
+            "error_count": error_count,
+            "request_count": runtime.cascading_engine.successful_requests,
+            "adapter_attempt_count": attempts,
+            "adapters": adapters,
+        }
+
+    @app.post("/api/chaos/toggle-failure")
+    def toggle_adapter_failure(request: ChaosToggleRequest) -> dict[str, Any]:
+        adapter = runtime.adapters[request.adapter_tier]
+        adapter.failure_simulated = request.fail
+        return {
+            "adapter_tier": request.adapter_tier,
+            "adapter_id": adapter.metadata.name,
+            "failure_simulated": adapter.failure_simulated,
+        }
+
     @app.post("/api/nodes/add")
     def add_node(request: NodeAddRequest) -> dict[str, Any]:
         try:
@@ -374,6 +490,7 @@ def create_app() -> FastAPI:
             "total_requests": cascade_metrics["successful_requests"],
             "total_cost_usd": runtime.cascading_engine.total_estimated_cost_usd,
             "total_savings_usd": runtime.cascading_engine.total_savings_usd,
+            "observability_metrics": runtime.cascading_engine.metrics.snapshot(),
         }
 
     return app

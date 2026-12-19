@@ -65,14 +65,20 @@ to the next available tier.
 | [x] | `ComplexityRouter` | O(P + S) | Scores prompt and system-prefix complexity to use the least-cost capable tier. |
 | [x] | `ModelAdapters` | Registry dispatch: O(1); local embedding: O(T + D) | Keeps ML, DL, and GenAI implementations replaceable; includes deterministic local embeddings and an optional GenAI backend callback. |
 | [x] | `CascadingEngine` | O(P + N*D + T*N) worst case | Tries cache before inference, falls back across adapters, and accumulates GenAI-frontier cost savings. |
+| [x] | `CircuitBreaker` | State checks/transitions: O(1) time and O(1) space per adapter | Stops repeated calls to failing adapters, permits bounded recovery probes, and supports zero-downtime tier fallback. |
+| [x] | `MetricsCollector` | Recording: O(1) amortized; percentile snapshot: O(W log W); storage: O(W + A) | Tracks bounded P50/P95/P99 latency and TTFT, tier/cache usage, errors, savings, and breaker state for operations dashboards. |
+| [x] | `/metrics` Prometheus endpoint | Snapshot and exposition: O(W log W + A) | Publishes scrapeable latency, cache, tier, savings, error, and breaker metrics for production observability. |
+| [x] | Docker Compose stack | N/A (declarative deployment configuration) | Runs ChronosMesh with Prometheus and optional Grafana, supporting reliable local and deployment verification. |
+| [x] | GitHub Actions CI | O(test suite + Docker image build) | Runs tests and verifies the production image on pushes and pull requests to `main`, improving release confidence and adaptation velocity. |
 
 Here, `L` is prefix length, `P` is prompt length, `N` is the number of registered
 workers, `M` is the total number of virtual ring tokens, `K` is the number
 of tokens belonging to one node, `S` is system-prefix length, `D` is embedding
-dimension, and `T` is the number of model tiers. `cache_locality_hit` reports
-repeated prefix-to-worker affinity; it is not direct KV-cache telemetry.
+dimension, `T` is the number of model tiers, `W` is the bounded rolling sample
+window, and `A` is the number of adapters. `cache_locality_hit` reports repeated
+prefix-to-worker affinity; it is not direct KV-cache telemetry.
 
-## Phase 1 and 2 vertical slices
+## Phase 1-3 vertical slices
 
 Phase 1 includes an asynchronous DAG executor, exact LRU and bounded semantic
 cache, priority min-heap, and unit tests and benchmarks for the core data
@@ -87,6 +93,29 @@ at `POST /api/cache/clear`, and aggregate cache/tier/cost metrics in
 `GET /api/state`. Costs are deterministic estimates, not provider billing
 telemetry.
 
+Phase 3 adds per-adapter circuit breakers and bounded in-process observability.
+The dashboard displays rolling latency and TTFT percentiles, adapter errors,
+and breaker states, with `/api/chaos/toggle-failure` controls to test adapter
+fallback. Query the detailed structured snapshot at `GET /api/metrics`, the
+dashboard view at `GET /api/observability`, or Prometheus exposition at
+`GET /metrics`; `/api/state` includes the detailed metrics snapshot for a
+single-call dashboard refresh. TTFT is currently an adapter latency estimate
+(zero for cache hits), not streamed-token telemetry.
+The observability error rate measures failed adapter attempts over adapter
+attempts; a request can still succeed through fallback.
+
+```text
+[Inference request] -> [CircuitBreaker] -> [Tier fallback]
+          |                 |                  |
+          +-----------------+------------------+
+                            v
+               [MetricsCollector: counters + bounded windows]
+                         |                 |
+                 [/api/metrics]       [/metrics Prometheus]
+                         |
+              [P95/P99 + TTFT dashboard]
+```
+
 ## Run
 
 ```powershell
@@ -96,7 +125,7 @@ python -m pytest -q
 python tests/benchmarks/dsa_benchmarks.py
 ```
 
-Start the live Phase 1/2 inspection API and open its interactive docs:
+Start the live Phase 1/2/3 inspection API and open its interactive docs:
 
 ```powershell
 uvicorn server.app:app --reload

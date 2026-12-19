@@ -28,7 +28,12 @@ from time import perf_counter_ns
 from typing import Any, Literal
 
 from core.dsa.two_tier_cache import CacheLookupResult, TwoTierCache
+from core.observability.metrics import MetricsCollector
 from core.registry.registry import PluginRegistry
+from core.resilience.circuit_breaker import (
+    CircuitBreaker,
+    CircuitBreakerOpenError,
+)
 from core.router.prefix_router import (
     PrefixRouter,
     RoutingDecision,
@@ -103,12 +108,21 @@ class CascadingEngine:
         prefix_router: PrefixRouter,
         registry: PluginRegistry,
         embedder: Callable[[str], Sequence[float]],
+        metrics_collector: MetricsCollector | None = None,
+        failure_threshold: int = 3,
+        recovery_timeout_s: float = 30.0,
+        half_open_max_calls: int = 1,
     ) -> None:
         self.cache = cache
         self.complexity_router = complexity_router
         self.prefix_router = prefix_router
         self.registry = registry
         self.embedder = embedder
+        self.metrics = metrics_collector or MetricsCollector()
+        self._failure_threshold = failure_threshold
+        self._recovery_timeout_s = recovery_timeout_s
+        self._half_open_max_calls = half_open_max_calls
+        self._circuit_breakers: dict[str, CircuitBreaker] = {}
         self.total_estimated_cost_usd = 0.0
         self.total_baseline_frontier_cost_usd = 0.0
         self.total_savings_usd = 0.0
@@ -119,6 +133,9 @@ class CascadingEngine:
             "genai": 0,
         }
         self.last_result: CascadingResult | None = None
+        for plugin in registry.list_plugins("model"):
+            if isinstance(plugin, TieredModelAdapter):
+                self.circuit_breaker_for(plugin.metadata.name)
 
     async def execute(
         self,
@@ -208,6 +225,19 @@ class CascadingEngine:
                 attempted_adapters.add(id(adapter))
                 if tier not in attempted_tiers:
                     attempted_tiers.append(tier)
+                breaker = self.circuit_breaker_for(adapter.metadata.name)
+                if not breaker.allow_request():
+                    error = CircuitBreakerOpenError(adapter.metadata.name)
+                    last_error = error
+                    self.metrics.record_error(
+                        adapter.metadata.name,
+                        error_type="circuit_open",
+                    )
+                    self.metrics.record_circuit_breaker(
+                        adapter.metadata.name,
+                        breaker.snapshot(),
+                    )
+                    continue
 
                 try:
                     if not await adapter.health_check():
@@ -219,9 +249,23 @@ class CascadingEngine:
                         system_prefix=system_prefix,
                     )
                 except Exception as exc:
+                    breaker.record_failure()
+                    self.metrics.record_error(
+                        adapter.metadata.name,
+                        error_type=type(exc).__name__,
+                    )
+                    self.metrics.record_circuit_breaker(
+                        adapter.metadata.name,
+                        breaker.snapshot(),
+                    )
                     last_error = exc
                     continue
 
+                breaker.record_success()
+                self.metrics.record_circuit_breaker(
+                    adapter.metadata.name,
+                    breaker.snapshot(),
+                )
                 chosen = (output, adapter, decision)
                 break
             if chosen is not None:
@@ -274,6 +318,22 @@ class CascadingEngine:
             "tier_distribution": self.tier_distribution.copy(),
         }
 
+    def circuit_breaker_for(self, adapter_id: str) -> CircuitBreaker:
+        """Return the adapter's configured breaker, creating it once if needed."""
+        if not adapter_id:
+            raise ValueError("adapter_id is required")
+        breaker = self._circuit_breakers.get(adapter_id)
+        if breaker is None:
+            breaker = CircuitBreaker(
+                adapter_id,
+                failure_threshold=self._failure_threshold,
+                recovery_timeout_s=self._recovery_timeout_s,
+                half_open_max_calls=self._half_open_max_calls,
+            )
+            self._circuit_breakers[adapter_id] = breaker
+            self.metrics.record_circuit_breaker(adapter_id, breaker.snapshot())
+        return breaker
+
     def _genai_adapter(self) -> TieredModelAdapter:
         adapter = self.registry.get("model", "genai")
         if not isinstance(adapter, TieredModelAdapter) or adapter.tier != "genai":
@@ -291,8 +351,18 @@ class CascadingEngine:
 
     def _record_success(self, result: CascadingResult) -> None:
         self.successful_requests += 1
-        if not result.cache_lookup.hit and result.selected_tier is not None:
-            self.tier_distribution[result.selected_tier] += 1
+        tier = result.selected_tier
+        if tier is None:
+            raise RuntimeError("Successful result is missing its selected tier")
+        if not result.cache_lookup.hit:
+            self.tier_distribution[tier] += 1
+        self.metrics.record_request(
+            tier=tier,
+            cache_tier=result.cache_lookup.tier,
+            latency_ms=result.latency_ms,
+            ttft_ms=result.estimated_model_latency_ms,
+            savings_usd=result.savings_usd,
+        )
         self.total_estimated_cost_usd += result.estimated_cost_usd
         self.total_baseline_frontier_cost_usd += (
             result.baseline_frontier_cost_usd
